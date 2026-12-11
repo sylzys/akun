@@ -94,6 +94,70 @@ function exportData(){const b=new Blob([JSON.stringify(S,null,2)],{type:'applica
 function cleanBackup(d){if(!d||typeof d!=='object'||!d.words||typeof d.words!=='object'||!Number.isFinite(d.stars))throw Error('invalid');const n=fresh();const num=(x,max)=>Number.isFinite(x)?Math.max(0,Math.min(max,x)):0;n.stars=Math.floor(num(d.stars,1000000));n.played=Math.floor(num(d.played,1000000));n.seconds=num(d.seconds,1e9);for(const [id,w] of Object.entries(d.words)){if(byId[id]&&w&&typeof w==='object')n.words[id]={correct:Math.floor(num(w.correct,1e6)),attempts:Math.floor(num(w.attempts,1e6)),last:num(w.last,Date.now())}}const filter=(x,valid)=>Array.isArray(x)?[...new Set(x.filter(s=>valid.includes(s)))]:[];n.owned=filter(d.owned,ITEMS.map(x=>x[0]));n.placed=filter(d.placed,n.owned);n.storyDone=filter(d.storyDone,STORIES.map(x=>x[0]));n.talkDone=filter(d.talkDone,DIALOGS.map(x=>x[0]));n.phonicsDone=filter(d.phonicsDone,SOUNDS.map(x=>x[0]));if([.65,.82,1].includes(d.settings?.rate))n.settings.rate=d.settings.rate;if([5,10,15,20].includes(d.settings?.minutes))n.settings.minutes=d.settings.minutes;n.settings.showEnglish=d.settings?.showEnglish!==false;n.settings.name=cleanName(d.settings?.name);return n}
 async function importData(e){let f=e.target.files[0];if(!f)return;try{if(f.size>2000000)throw Error('large');const next=cleanBackup(JSON.parse(await f.text()));if(confirm('現在の学習記録をバックアップで置き換えますか？')){S=next;save();parents();$('backupStatus').textContent='復元しました。'}}catch(e){$('backupStatus').textContent='このファイルは読み込めませんでした。'}}function resetData(){if(confirm('学習記録とアイテムをすべて消しますか？ この操作は取り消せません。')){const n=name();S=fresh();S.settings.name=n;save();parents()}}
 home();
+(function(){
+'use strict';
+const APP_ID = 'aki';
+const META_KEY = 'englishAdventure.cloud.v1.'+APP_ID;
+const CONFIG = {apiKey:'AIzaSyC3iV0w4Qknv03PPoUW5QLCq0XckbjtL6Y',authDomain:'englishadventures-be7f3.firebaseapp.com',projectId:'englishadventures-be7f3',storageBucket:'englishadventures-be7f3.firebasestorage.app',messagingSenderId:'682240468106',appId:'1:682240468106:web:165285ec03662a823cf973'};
+const SDK = 'https://www.gstatic.com/firebasejs/13.4.0/';
+const isTomo=APP_ID==='tomo';
+const copy=x=>JSON.parse(JSON.stringify(x));
+const canonical=x=>JSON.stringify(x, function(k,v){if(v&&typeof v==='object'&&!Array.isArray(v))return Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]]));return v});
+function read(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}}
+let meta=read(META_KEY)||{}, user=null, auth=null, db=null, F=null,A=null,loading=null,busy=false,paused=false,conflict=null,timer=null,lastCheck=0, status='クラウド：未接続',connected=false, deferred=false;
+function persistMeta(){try{localStorage.setItem(META_KEY,JSON.stringify(meta))}catch(e){throw Error('local-storage')}}
+function snapshot(){
+ if(!isTomo)return canonical({version:1,state:S});
+ const states={};for(const p of profiles.items){states[p.id]=p.id===profiles.active?S:(read('tomoAdventure.profile.'+p.id)||(p.id==='default'?read(key):null)||fresh())}
+ // Active profile is a device preference, not cloud progress.
+ return canonical({version:1,profiles:profiles.items,states});
+}
+function validState(s){return s&&typeof s==='object'&&Number.isFinite(s.stars)&&s.words&&typeof s.words==='object'&&s.settings&&typeof s.settings==='object'&&['owned','placed','storyDone','talkDone','phonicsDone'].every(k=>Array.isArray(s[k]));}
+function decode(str){const b=JSON.parse(str);if(b.version!==1)throw Error('backup-version');if(!isTomo){if(!validState(b.state))throw Error('backup-invalid');return b}if(!Array.isArray(b.profiles)||!b.profiles.length||!b.states||!b.profiles.every(p=>p&&typeof p.name==='string'&&/^(default|p[0-9]+)$/.test(p.id)&&validState(b.states[p.id]))||new Set(b.profiles.map(p=>p.id)).size!==b.profiles.length)throw Error('backup-invalid');return b}
+function safePage(){return page==='home'||page==='parents'}
+function apply(str){const b=decode(str);paused=true;try{
+ if(!isTomo){S=b.state;originalSave()}
+ else{const active=b.profiles.some(p=>p.id===profiles.active)?profiles.active:b.profiles[0].id;for(const p of b.profiles){localStorage.setItem('tomoAdventure.profile.'+p.id,JSON.stringify(b.states[p.id]));if(p.id==='default')localStorage.setItem(key,JSON.stringify(b.states[p.id]))}profiles={active,items:b.profiles};S=b.states[active];hydrate2();originalSave()}
+ if(page==='parents')parents();else home();
+ }finally{paused=false}}
+function hasProgress(str){const b=decode(str),states=isTomo?Object.values(b.states):[b.state];return (isTomo&&b.profiles.length>1)||states.some(s=>s.stars||s.played||s.seconds||Object.keys(s.words||{}).length||s.owned?.length||s.storyDone?.length||s.talkDone?.length||s.phonicsDone?.length||s.v2?.pet?.actions||Object.keys(s.v2?.abc||{}).length||Object.values(s.v2?.gameWins||{}).some(Boolean)||s.v2?.branches?.length||s.v2?.album?.length||s.v2?.daily?.step|| (isTomo&&(s.v2?.name&&s.v2.name!=='Tomo'||s.v2?.pet?.name&&s.v2.pet.name!=='Pico'))||(!isTomo&&s.settings.name!=='Aki'))}
+function storeBackup(str,label){try{localStorage.setItem(META_KEY+'.backup.'+label,str)}catch(e){/* original remains accessible via export */}}
+function download(str,label){if(!str)return;const u=URL.createObjectURL(new Blob([str],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download=APP_ID+'-cloud-'+label+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
+const footer=document.createElement('span');footer.style.display='block';footer.setAttribute('role','status');document.querySelector('.foot').appendChild(footer);
+function setStatus(text){status=text;renderStatus()}
+function renderStatus(){footer.textContent=status;const el=document.getElementById('cloudStatus');if(el)el.textContent=status;const form=document.getElementById('cloudLogin');if(form)form.hidden=!!user;const actions=document.getElementById('cloudActions');if(actions)actions.hidden=!user;const who=document.getElementById('cloudWho');if(who)who.textContent=user?'ログイン中：'+(user.email||'保護者'):'';const c=document.getElementById('cloudConflict');if(c)c.hidden=!conflict;const b=document.getElementById('cloudBackup');if(b)b.hidden=!(read(META_KEY+'.backup.local')||read(META_KEY+'.backup.remote'))}
+const originalParents=parents;parents=function(){originalParents();app.insertAdjacentHTML('afterbegin',`<section class="panel" id="cloudPanel"><h3 style="margin-top:0">☁️ クラウド保存</h3><p class="sub" id="cloudStatus" role="status"></p><p class="sub" id="cloudWho"></p><p>ほかの端末でも同じ保護者アカウントを使うと、学習記録を続けられます。</p><form id="cloudLogin" style="display:grid;gap:8px" onsubmit="event.preventDefault();window.adventureCloud.login()"><label>メールアドレス<input style="display:block;width:100%;padding:8px" id="cloudEmail" type="email" autocomplete="username" required></label><label>パスワード<input style="display:block;width:100%;padding:8px" id="cloudPassword" type="password" autocomplete="current-password" required></label><button class="btn blue" type="submit">ログイン</button></form><div id="cloudActions" class="row" hidden><button class="btn blue small" onclick="adventureCloud.sync()">今すぐ同期</button><button class="btn white small" onclick="adventureCloud.logout()">ログアウト</button></div><div id="cloudConflict" class="notice" hidden><b>2つの学習記録があります</b><p>別の端末で変更されています。自動では上書きしません。両方をダウンロードできます。</p><div class="row"><button class="btn white small" onclick="adventureCloud.export('local')">端末の記録を保存</button><button class="btn white small" onclick="adventureCloud.export('remote')">クラウドの記録を保存</button></div><div class="row" style="margin-top:10px"><button class="btn blue small" onclick="adventureCloud.choose('remote')">クラウドの記録を使う</button><button class="btn yellow small" onclick="adventureCloud.choose('local')">この端末の記録を使う</button></div></div><div id="cloudBackup" hidden style="margin-top:10px"><small>同期前のバックアップ</small><div class="row"><button class="btn white small" onclick="adventureCloud.previous('local')">端末</button><button class="btn white small" onclick="adventureCloud.previous('remote')">クラウド</button></div></div></section>`);renderStatus();if(deferred)schedule(0)};
+const originalSave=save;save=function(){originalSave();if(!paused)schedule(2500)};
+const originalHome=home;home=function(){originalHome();if(!paused)schedule(100)};
+function schedule(delay=2500){if(!user||paused||conflict)return;if(timer!==null)return;timer=setTimeout(()=>{timer=null;sync()},delay)}
+function errorStatus(e){const code=String(e?.code||e?.message||'error').replace(/[^a-zA-Z0-9/_-]/g,'').slice(0,100);setStatus('クラウド：同期できません ('+code+')。端末に保存中。');console.warn('Cloud sync',code)}
+function ref(){return F.doc(db,'users',user.uid,'adventures',APP_ID)}
+function remoteData(doc){if(!doc.exists())return null;const d=doc.data();if(d.schema!==1||!Number.isInteger(d.rev)||d.rev<1||typeof d.payload!=='string')throw Error('cloud-format');decode(d.payload);return d}
+function remember(d){meta={uid:user.uid,rev:d.rev,base:d.payload};persistMeta();connected=true;lastCheck=Date.now();setStatus('☁️ 同期済み '+new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}))}
+function showConflict(d){conflict=d;storeBackup(snapshot(),'local');if(d)storeBackup(d.payload,'remote');setStatus('⚠️ 保存する記録を保護者ページで選んでください。')}
+async function write(local,expected){if(new TextEncoder().encode(local).length>800000)throw Error('backup-too-large');const r=ref(), uid=user.uid;const result=await F.runTransaction(db,async tx=>{const old=remoteData(await tx.get(r));if((old?.rev||0)!==expected)return {conflicted:true,data:old};const d={schema:1,rev:expected+1,payload:local};tx.set(r,{...d,updatedAt:F.serverTimestamp()});return {data:d}});if(!user||user.uid!==uid)return;if(result.conflicted){if(result.data)showConflict(result.data);else{setStatus('クラウドの記録が変更されました。再同期してください。')}return}remember(result.data)}
+async function sync(force=false){if(busy||paused||!user||conflict)return;if(!navigator.onLine){setStatus('オフライン：端末に保存中');return}if(meta.uid&&meta.uid!==user.uid){setStatus('別の保護者アカウントの端末です。元のアカウントでログインしてください。');return}busy=true;deferred=false;const uid=user.uid;try{
+ const local=snapshot(), dirty=local!==meta.base;
+ if(!force&&!dirty&&Date.now()-lastCheck<15000)return;
+ const r=remoteData(await F.getDocFromServer(ref()));if(!user||user.uid!==uid)return;lastCheck=Date.now();const now=snapshot();
+ if(!r){if(meta.rev){setStatus('クラウドの記録が見つかりません。保護者に確認してください。');return}await write(now,0);return}
+ if(now===r.payload){remember(r);return}
+ const sameBase=meta.uid===uid&&meta.rev===r.rev&&meta.base===r.payload;
+ if(sameBase){await write(now,r.rev);return}
+ const clean=meta.uid===uid&&now===meta.base;
+ const first=!meta.uid&&!hasProgress(now);
+ if(clean||first){if(!safePage()){deferred=true;setStatus('クラウドに新しい記録があります。ホームに戻ると同期します。');return}storeBackup(now,'local');apply(r.payload);remember(r);return}
+ showConflict(r);
+ }catch(e){errorStatus(e)}finally{busy=false;if(user&&!conflict&&!deferred&&snapshot()!==meta.base&&connected)schedule(5000)}}
+async function choose(side){if(!conflict||busy||!user)return;if(!confirm(side==='remote'?'クラウドの記録でこの端末を置き換えますか？':'この端末の記録でクラウドを置き換えますか？'))return;busy=true;const d=conflict;try{const current=remoteData(await F.getDocFromServer(ref()));if(!current||current.rev!==d.rev){if(current)showConflict(current);else{conflict=null;setStatus('クラウドの記録が変更されました。再同期してください。')}return}storeBackup(snapshot(),'local');storeBackup(current.payload,'remote');conflict=null;if(side==='remote'){apply(current.payload);remember(current)}else await write(snapshot(),current.rev)}catch(e){conflict=d;errorStatus(e)}finally{busy=false;renderStatus()}}
+async function init(){if(auth)return;if(loading)return loading;loading=(async()=>{const [M,AM,FM]=await Promise.all([import(SDK+'firebase-app.js'),import(SDK+'firebase-auth.js'),import(SDK+'firebase-firestore.js')]);A=AM;F=FM;const fapp=M.initializeApp(CONFIG,'english-adventure-'+APP_ID);auth=A.getAuth(fapp);db=F.getFirestore(fapp);A.onAuthStateChanged(auth,u=>{user=u;connected=false;conflict=null;lastCheck=0;if(u){setStatus('クラウド：接続中…');sync(true)}else setStatus('クラウド：未接続（端末に保存）');renderStatus()})})();try{await loading}finally{loading=null}}
+async function login(){const email=document.getElementById('cloudEmail')?.value.trim(),password=document.getElementById('cloudPassword')?.value;if(!email||!password)return;setStatus('ログイン中…');try{await init();await A.setPersistence(auth,A.browserLocalPersistence);await A.signInWithEmailAndPassword(auth,email,password);const el=document.getElementById('cloudPassword');if(el)el.value=''}catch(e){errorStatus(e)}}
+async function logout(){if(!user||busy)return;await sync(true);if(!confirm('ログアウトしますか？ 学習記録はこの端末に残ります。'))return;try{await A.signOut(auth)}catch(e){errorStatus(e)}}
+window.adventureCloud={login,logout,sync:()=>sync(true),choose,export:side=>download(side==='local'?snapshot():conflict?.payload,side),previous:side=>{try{download(localStorage.getItem(META_KEY+'.backup.'+side),side+'-previous')}catch(e){}}};
+window.addEventListener('online',()=>init().then(()=>sync(true)).catch(errorStatus));window.addEventListener('offline',()=>setStatus('オフライン：端末に保存中'));window.addEventListener('focus',()=>schedule(0));document.addEventListener('visibilitychange',()=>{if(!document.hidden)schedule(0);else if(user&&!busy&&!conflict)sync(true)});setInterval(()=>{if(!document.hidden&&user&&!conflict)sync()},20000);
+if(navigator.onLine)init().catch(errorStatus);else setStatus('オフライン：端末に保存中');
+})();
+
 </script><script>
 (function(){
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
